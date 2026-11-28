@@ -608,3 +608,39 @@ round-trip, 879 frames, reconstructed image byte-identical). **On-car
 verification pending** (HANDOVER, open items). If the ECU hangs at 0x10000
 like the 192 B attempt, revert `Kline::write_full` to `WRITE_BLOCK` (64 B) —
 the constant is kept for exactly that reason.
+
+## 38. `07` flash-write family: the real ECU's reply shape (2026-11-23 capture, real car)
+
+The doc so far covered the `07` request frames only. The 2026-11-23
+real-car capture (`captures/dde3-20261123-122003.log`, dde3-toolkit v0.4.1
+against the **real ECU**) contains 149 `07`-family replies, all in one fixed
+shape — a **10-byte echo frame, LEN 0x0A, regardless of request size**:
+
+```
+12 0A A0 <sub> <A_hi> <A_mid> <A_lo> <N> 01 <XOR>
+```
+
+- `<sub>` — echoed subcommand (`02` WRITE / `06` ERASE / `0E`
+  DATENBEREICH / `0F` ENDE)
+- `<A_hi A_mid A_lo>` — echoed request address (3 B big-endian)
+- `<N>` — echoed count byte (request byte [7]; `00` for ENDE/ERASE, block
+  size for WRITE)
+- `01` — operation OK
+- LEN is **fixed 0x0A** (10 wire bytes incl. XOR) even for a 233-byte write
+  request — the ECU does not echo the request LEN.
+
+Samples (RX lines; the v0.4.1 logger dropped the trailing XOR byte on RX,
+so the final byte is recomputed with the standard XOR convention):
+
+| request (TX) | real reply (wire, XOR recomputed) |
+|---|---|
+| `12 09 07 0F 03 FC E0 00 0C` (ENDE @0x3FCE0) | `12 0A A0 0F 03 FC E0 00 01 A9` |
+| `12 09 07 06 03 80 00 00 99` (ERASE @0x38000) | `12 0A A0 06 03 80 00 00 01 3C` |
+| `12 E9 07 02 03 80 00 E0 <224 B>` (WRITE) | `12 0A A0 02 03 80 00 E0 01 D8` |
+
+The fake ECU (`src/sim.rs`) now replies with exactly this shape
+(`SimEcu::flash_ack`) in all four arms (ENDE/ERASE/WRITE/DATENBEREICH);
+the A2 NACK (no open flash session) and the `0xB0` out-of-range replies are
+unchanged. This is the shape WinKFP's CABD `STATUS_LESEN` job
+(UPROG_EIN + FLASH_SCHREIBEN_ENDE) parses — the old bare `12 04 A0` ack made
+`winkfpt.exe` abort with COAPI 1060 before the first write.

@@ -53,7 +53,15 @@ Shipped and verified (detail in git history + `docs/`):
   CABD **1060** (the job sends `02 ff` first and was getting a 46-byte record
   where it expects a 1-byte count). One value still to lock on-car: the count
   byte (0 vs 1) — item 10.
-- ✅ `cargo test` → 104 passing (100 unit + 4 fake-ECU E2E), clippy clean.
+- ✅ Fake-ECU `07` flash-write family (ENDE/ERASE/WRITE/DATENBEREICH) now
+  replies with the real ECU's fixed 10-byte echo frame
+  `12 0A A0 <sub> <addr3> <N> 01 <XOR>` instead of a bare `12 04 A0`
+  (wire-protocol §38; ground truth: 149 replies in
+  `captures/dde3-20261123-122003.log`). This was the shape WinKFP's CABD
+  `STATUS_LESEN` job parses — the bare ack made `winkfpt.exe` abort with
+  COAPI 1060 right after the first `07 0F` frame. A2 NACK (no flash session)
+  and `0xB0` out-of-range replies unchanged.
+- ✅ `cargo test` → 105 passing (101 unit + 4 fake-ECU E2E), clippy clean.
   Last release **v0.5.3** (linux + windows x86_64, `dist/`).
 - ⬜ Open: the on-car verifications below.
 
@@ -145,6 +153,16 @@ programmed). The decomp leaves the off-by-one ambiguous — confirm with a
 5-second capture of `12 05 02 ff` (expect `12 05 A0 <0 or 1> <xor>`; and
 optionally `12 05 02 01` → `12 04 B0`). If the byte is **1**, drop the
 `saturating_sub(1)` in `SimEcu::aif_count` (`src/sim.rs`).
+
+### 11. WinKFP `winkfpt.exe` against the fake ECU — re-run the program flow
+After the §38 echo-ack fix, the user re-runs the real `winkfpt.exe` "program"
+flow against `respond` (log lands in `captures/winkfp tests/`). **Expected:**
+the tool gets past the ENDE frame and continues the program sequence — the
+next frames it sends (AIF_SCHREIBEN / CODIERDATEN / checksum / DIAGNOSE_ENDE
+…) will reveal the next gap, if any. Iterate the same way: real-car sample →
+fake-ECU parity. The 11-23 capture is the only real-ECU source for `07`-family
+replies — if the tool needs a reply shape that isn't in it, ask the user for a
+real-car capture before guessing.
 
 ## Open branches
 

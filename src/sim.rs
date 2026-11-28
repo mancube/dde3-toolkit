@@ -363,13 +363,13 @@ impl SimEcu {
             0x07 => match p.get(3).copied() {
                 Some(0x06) => self.flash_erase(p, len_echo),
                 Some(0x02) => self.flash_write(p, len_echo),
-                Some(0x0F) => Self::status(p, len_echo, SB_OK),
+                Some(0x0F) => Self::flash_ack(p),
                 // DATENBEREICH_LOESCHEN_0E: `12 09 07 0E 42 41 50 00`.
                 Some(0x0E) => {
                     self.faults.clear();
                     self.fault_pos = 0;
                     self.fault_step = 0;
-                    Self::status(p, len_echo, SB_OK)
+                    Self::flash_ack(p)
                 }
                 // STEUERN_TESTPLATZ (cmd 07 write-type; the job sends it after
                 // an unlock) — status only, accepted if unlocked.
@@ -540,6 +540,17 @@ impl SimEcu {
         vec![ECU_ADDR, len_echo, sb]
     }
 
+    /// Real-ECU ack for the 07 flash-write family (ENDE/ERASE/WRITE/
+    /// DATENBEREICH): `12 0A A0 <sub> <A_hi A_mid A_lo> <N> 01 <XOR>` —
+    /// a fixed 10-byte frame regardless of request size, echoing the
+    /// subcommand, address and count byte from the request. Ground truth:
+    /// captures/dde3-20261123-122003.log (real car, 149 samples).
+    /// Frame body without the trailing XOR (the transport appends it, same
+    /// convention as `status()`); LEN is fixed 0x0A = 10 wire bytes.
+    fn flash_ack(p: &[u8]) -> Vec<u8> {
+        vec![ECU_ADDR, 0x0A, SB_OK, p[3], p[4], p[5], p[6], p[7], 0x01]
+    }
+
     fn nack(p: &[u8]) -> Vec<u8> {
         Self::status(p, p.get(1).copied().unwrap_or(0), 0xFF)
     }
@@ -624,7 +635,7 @@ impl SimEcu {
                 return Self::status(p, len_echo, 0xB0);
             }
             self.flash[addr as usize..IMAGE_SIZE].fill(0xFF);
-            Self::status(p, len_echo, SB_OK)
+            Self::flash_ack(p)
         } else {
             Self::nack(p)
         }
@@ -646,7 +657,7 @@ impl SimEcu {
             }
             self.flash[addr as usize..end].copy_from_slice(data);
             self.mark_written(addr, data.len());
-            Self::status(p, len_echo, SB_OK)
+            Self::flash_ack(p)
         } else {
             Self::nack(p)
         }

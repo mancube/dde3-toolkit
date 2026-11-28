@@ -611,3 +611,52 @@ fn baud_91_without_patch_keeps_stub_ack() {
     assert_eq!(&r[..3], &[0x12, 0x04, 0xA0], "stub ACK");
     assert_eq!(s.take_baud_switch(), None, "no switch without the patch");
 }
+
+#[test]
+fn flash_write_family_ack_real_car_parity() {
+    // Real-car ground truth: captures/dde3-20261123-122003.log — 149
+    // 07-family replies, all the fixed 10-byte shape
+    // `12 0A A0 <sub> <addr3> <N> 01 <XOR>` regardless of request size.
+    // (The v0.4.1 logger dropped the trailing XOR on RX lines; the XORs
+    // below are recomputed with the standard build_frame convention.)
+    let mut s = SimEcu::new();
+    unlock(&mut s);
+    // ENDE @0x3FCB2 — the exact frame winkfpt.exe sends.
+    let r = s.handle(&[0x12, 0x09, 0x07, 0x0F, 0x03, 0xFC, 0xB2, 0x00, 0x5E]);
+    assert_eq!(
+        crate::protocol::build_frame(&r),
+        [0x12, 0x0A, 0xA0, 0x0F, 0x03, 0xFC, 0xB2, 0x00, 0x01, 0xFB],
+        "ENDE @0x3FCB2 ack"
+    );
+    // ENDE @0x3FCE0 — the MPPS calibration-write frame.
+    let r = s.handle(&[0x12, 0x09, 0x07, 0x0F, 0x03, 0xFC, 0xE0, 0x00, 0x0C]);
+    assert_eq!(
+        crate::protocol::build_frame(&r),
+        [0x12, 0x0A, 0xA0, 0x0F, 0x03, 0xFC, 0xE0, 0x00, 0x01, 0xA9],
+        "ENDE @0x3FCE0 ack"
+    );
+    // ERASE @0x38000.
+    let r = s.handle(&[0x12, 0x09, 0x07, 0x06, 0x03, 0x80, 0x00, 0x00, 0x99]);
+    assert_eq!(
+        crate::protocol::build_frame(&r),
+        [0x12, 0x0A, 0xA0, 0x06, 0x03, 0x80, 0x00, 0x00, 0x01, 0x3C],
+        "ERASE ack"
+    );
+    // 224-byte WRITE @0x38000 (the MPPS block size).
+    let mut req = vec![0x12, 0xE9, 0x07, 0x02, 0x03, 0x80, 0x00, 0xE0];
+    req.extend(std::iter::repeat(0u8).take(224));
+    let r = s.handle(&req);
+    assert_eq!(
+        crate::protocol::build_frame(&r),
+        [0x12, 0x0A, 0xA0, 0x02, 0x03, 0x80, 0x00, 0xE0, 0x01, 0xD8],
+        "224-B WRITE ack"
+    );
+    // DATENBEREICH_LOESCHEN — inferred from the same format (no real-car
+    // sample in the capture).
+    let r = s.handle(&[0x12, 0x09, 0x07, 0x0E, 0x42, 0x41, 0x50, 0x00, 0x00]);
+    assert_eq!(
+        crate::protocol::build_frame(&r),
+        [0x12, 0x0A, 0xA0, 0x0E, 0x42, 0x41, 0x50, 0x00, 0x01, 0xE4],
+        "DATENBEREICH ack (inferred)"
+    );
+}
