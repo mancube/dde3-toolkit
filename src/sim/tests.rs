@@ -228,29 +228,45 @@ fn mpps_style_cal_write_preamble() {
 #[test]
 fn aif_read_46_bytes_from_cal_7cb2() {
     let mut s = SimEcu::new();
-    // The exact request the flashing tool sent: `12 05 02 00` (+XOR on
-    // the wire). The param byte is unused by the ECU.
+    // param = 0x00 → read slot 0: `12 32 A0 <46 B>` (LEN 0x32 = 50 = 3
+    // header + 46 record + XOR). The in-car record, byte-for-byte
+    // (tunerpro 16-11-2026.bin @ 0x7CB2).
     let r = s.handle(&[0x12, 0x05, 0x02, 0x00]);
-    // `12 32 A0 <46 B>`: LEN 0x32 = 50 = 3 header + 46 record + XOR.
     assert_eq!(&r[..3], &[0x12, 0x32, 0xA0]);
     assert_eq!(r.len(), 3 + AIF_LEN);
-    // The in-car record, byte-for-byte (tunerpro 16-11-2026.bin @ 0x7CB2).
     assert_eq!(&r[3..], &AIF_RECORD);
-    // The job's "AIF_NICHT_PROGRAMMIERT" check is resp[3] == 0xFF.
+    // The job's "AIF_NICHT_PROGRAMMIERT" check is resp[3] == 0xFF; a
+    // programmed slot's first byte is 0x20.
     assert_eq!(r[3], 0x20);
-    // The DDE3 job's param-0xFF variant gives the same record.
-    let r2 = s.handle(&[0x12, 0x05, 0x02, 0xFF]);
-    assert_eq!(&r[1..], &r2[1..]);
-    // Blank the slot in the unlocked programming session → empty-slot
-    // short reply. Write to flash address 0x3FCB2 (= cal 0x7CB2, the
-    // AIF slot).
+    // param = 0xFF → count query: `12 05 A0 <count>` (LEN 5). Only slot 0
+    // is programmed here, so the firmware's CD4B = 0 (the highest valid
+    // index — off-by-one, not the slot count; notes/04-aif-lesen-firmware.md).
+    let rff = s.handle(&[0x12, 0x05, 0x02, 0xFF]);
+    assert_eq!(&rff[..3], &[0x12, 0x05, 0xA0]);
+    assert_eq!(rff.len(), 4);
+    assert_eq!(rff[3], 0x00, "count byte = highest valid index (0 here)");
+    // param = 0x01..0x0D → out of range (only slot 0 valid) → NACK `12 04 B0`.
+    for param in [0x01u8, 0x0D] {
+        let rn = s.handle(&[0x12, 0x05, 0x02, param]);
+        assert_eq!(&rn[..3], &[0x12, 0x04, 0xB0], "param {param:#04x} → NACK");
+        assert_eq!(rn.len(), 3);
+    }
+    // Blank slot 0 in the unlocked programming session (write 46×FF to flash
+    // 0x3FCB2 = cal 0x7CB2). The firmware has no short empty form — the read
+    // still returns the 46-byte record, now all 0xFF; the job's
+    // NICHT_PROGRAMMIERT check (resp[3] == FF) is met by the record's first
+    // byte.
     unlock(&mut s);
     let mut w = vec![0x12, 0x0B, 0x07, 0x02, 0x03, 0xFC, 0xB2, AIF_LEN as u8];
     w.extend(std::iter::repeat_n(0xFF, AIF_LEN));
     assert_eq!(s.handle(&w)[2], 0xA0);
     let r5 = s.handle(&[0x12, 0x05, 0x02, 0x00]);
-    assert_eq!(r5.len(), 4, "empty slot → 1 data byte");
-    assert_eq!(r5[3], 0xFF, "the job's NICHT_PROGRAMMIERT byte");
+    assert_eq!(&r5[..3], &[0x12, 0x32, 0xA0]);
+    assert_eq!(r5.len(), 3 + AIF_LEN);
+    assert_eq!(r5[3], 0xFF, "empty slot → record's first byte is FF");
+    // Count query after the erase: 0 programmed slots → CD4B clamps to 0.
+    let rff2 = s.handle(&[0x12, 0x05, 0x02, 0xFF]);
+    assert_eq!(rff2[3], 0x00);
 }
 
 #[test]

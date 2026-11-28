@@ -38,7 +38,7 @@ XOR. `Kline` adds the XOR and the echo bookkeeping.
 | Telegram | Service | Reply data (offset [3] unless noted) |
 |---|---|---|
 | `12 04 00` | IDENT | ident ASCII string (42 chars, zero-padded) |
-| `12 05 02 00/FF` | AIF read (programming record) | **46-byte** AIF record from cal 0x7CB2 (first of 14 46-byte slots), data at [3..49]; reply `12 32 A0 <46 B>` + XOR (LEN 50). Param byte unused by the ECU. Empty slot (first byte 0xFF) → short `12 05 A0 FF` (AIF_NICHT_PROGRAMMIERT) |
+| `12 05 02 <param>` | AIF read (programming record) | Param byte is a **slot index** (M47 decomp `sub_026AFE`, `notes/04-aif-lesen-firmware.md`). `param=0x00` → read slot 0: **46-byte** AIF record from cal 0x7CB2 (first of 14 46-byte slots), data at [3..49]; reply `12 32 A0 <46 B>` + XOR (LEN 50). `param=0xFF` → count query: `12 05 A0 <count>` + XOR (LEN 5; count = highest valid slot index, 0 for this car). `param > count` → NACK `12 04 B0` + XOR (LEN 4). An empty slot's first byte is 0xFF (AIF_NICHT_PROGRAMMIERT) |
 | `12 04 05` | clear fault memory | status only |
 | `12 05 14 01` / `12 05 04 00` / `12 05 04 01` | fault memory read (count+header / entry / shadow) | 4-step chunked protocol, see `docs/dtc-fault-protocol.md` |
 | `12 04 0A` | coding checksum (TDI V3.1) | u16 BE stored calibration checksum |

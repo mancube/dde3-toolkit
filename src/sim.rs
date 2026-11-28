@@ -164,9 +164,13 @@ impl SimEcu {
                 (v ^ (i >> 8)) as u8
             })
             .collect();
-        // Seed the AIF slot (flash 0x3FCB2 = cal 0x7CB2) with the real car's
-        // record (see AIF_RECORD); flash writes/erases there update it like
-        // on the real ECU.
+        // Seed the AIF area (flash 0x3FCB2.., 14 × 46-byte slots) exactly as
+        // on the real car (actual_flash.bin): slot 0 = the in-car record
+        // (see AIF_RECORD), slots 1–13 erased (0xFF). The 0x02 handler's
+        // count query scans for the first all-0xFF slot, so the empty slots
+        // must be FF for `02 ff` to report the real car's count (0).
+        // Flash writes/erases there update it like on the real ECU.
+        flash[AIF_SLOT..AIF_SLOT + 14 * AIF_LEN].fill(0xFF);
         flash[AIF_SLOT..AIF_SLOT + AIF_LEN].copy_from_slice(&AIF_RECORD);
         Self {
             flash,
@@ -290,24 +294,33 @@ impl SimEcu {
                 r.extend_from_slice(&UPROG_EIN_DATA);
                 r
             }
-            // AIF_LESEN: `12 05 02 <param>` — the param byte is not used by
-            // the ECU (it scans its 14-slot table itself; 0x00 and 0xFF both
-            // work). Programmed: 46-byte record from flash 0x3FCB2 (cal 0x7CB2),
-            // `12 32 A0 <46 B> <XOR>` (LEN = 4 + 46 = 50 = 0x32). Empty slot
-            // (first byte 0xFF, e.g. after an erase): short `12 05 A0 FF` —
-            // the job's "AIF_NICHT_PROGRAMMIERT" check is resp[3] == FF.
+            // AIF_LESEN: `12 05 02 <param>` — the param byte IS a slot index
+            // (M47 decomp sub_026AFE, notes/04-aif-lesen-firmware.md). The
+            // handler scans its 14-slot table for the highest valid index
+            // (`aif_count`, 0-based) and then:
+            //   param == 0xFF      → count query:  `12 05 A0 <count> <XOR>`
+            //   param <= count     → read slot:    `12 32 A0 <46 B> <XOR>`
+            //   param >  count     → NACK:         `12 04 B0 <XOR>`
+            // (LEN 0x32 = 4 + 46 = 50. The job's "AIF_NICHT_PROGRAMMIERT"
+            // check is resp[3] == FF — an empty slot's first byte.)
             0x02 => {
-                let rec = &self.flash[AIF_SLOT..AIF_SLOT + AIF_LEN];
-                if rec[0] == 0xFF {
-                    // Empty slot: 1 data byte 0xFF — the job's
-                    // "AIF_NICHT_PROGRAMMIERT" check is resp[3] == FF.
+                let param = p.get(3).copied().unwrap_or(0xFF);
+                let count = self.aif_count();
+                if param == 0xFF {
+                    // Count query: `12 05 A0 <count> <XOR>` (LEN 5).
                     let mut r = Self::status(p, 0x05, SB_OK);
-                    r.push(0xFF);
+                    r.push(count);
                     r
-                } else {
+                } else if param as usize <= count as usize {
+                    // Read slot `param`: `12 32 A0 <46 B> <XOR>`.
+                    let off = AIF_SLOT + param as usize * AIF_LEN;
+                    let rec = &self.flash[off..off + AIF_LEN];
                     let mut r = Self::status(p, 0x32, SB_OK);
                     r.extend_from_slice(rec);
                     r
+                } else {
+                    // Index out of range: `12 04 B0 <XOR>` (NACK).
+                    Self::status(p, 0x04, 0xB0)
                 }
             }
             // STATUS_CODIER_CHECKSUMME: `12 04 0A` — the live M47 answers
@@ -529,6 +542,25 @@ impl SimEcu {
 
     fn nack(p: &[u8]) -> Vec<u8> {
         Self::status(p, p.get(1).copied().unwrap_or(0), 0xFF)
+    }
+
+    /// Highest valid AIF slot index (0-based) — mirrors the M47 decomp
+    /// sub_026AFE slot scan: count the consecutive programmed slots from
+    /// slot 0 (46 B each at flash 0x3FCB2), stop at the first all-0xFF
+    /// slot, and return `programmed - 1` (the firmware's CD4B ends at 0
+    /// when exactly one slot is programmed; the range check is
+    /// `param <= CD4B`). 0 for this car (only slot 0 programmed).
+    fn aif_count(&self) -> u8 {
+        let mut n = 0usize;
+        while n < 14 {
+            let off = AIF_SLOT + n * AIF_LEN;
+            let rec = &self.flash[off..off + AIF_LEN];
+            if rec.iter().all(|&b| b == 0xFF) {
+                break;
+            }
+            n += 1;
+        }
+        n.saturating_sub(1) as u8
     }
 
     /// 24-bit big-endian address at offsets 4,5,6 — the layout of BOTH the

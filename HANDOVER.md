@@ -46,6 +46,13 @@ Shipped and verified (detail in git history + `docs/`):
   manifest-driven patches, 8-tab GUI, `respond` fake ECU (Galletto-parity,
   `--flash`/`--dump`/`--patched-baud`), live/logger with presets + four Live
   view modes, signed (i16) ADF decode.
+- ✅ Fake-ECU `AIF_LESEN` (DS2 `0x02`) made param-aware per the M47 decomp
+  (`sub_026AFE`): the param byte is a **slot index**, `0xFF` = count query
+  (`12 05 A0 <count>`), out-of-range → NACK `12 04 B0`; `SimEcu::new()` now
+  seeds slots 1–13 as `0xFF` like the real car. Prime suspect for the WinKFP
+  CABD **1060** (the job sends `02 ff` first and was getting a 46-byte record
+  where it expects a 1-byte count). One value still to lock on-car: the count
+  byte (0 vs 1) — item 10.
 - ✅ `cargo test` → 104 passing (100 unit + 4 fake-ECU E2E), clippy clean.
   Last release **v0.5.3** (linux + windows x86_64, `dist/`).
 - ⬜ Open: the on-car verifications below.
@@ -130,6 +137,14 @@ Branch `feature/windows-10-11-build` (based on the full-read branch):
 hacks). Wine check done — the GUI window comes up
 (`WINEPREFIX=/home/ilija/Bottles/Programs/ wine`). Pending: run it on a
 native Win10/11 machine.
+
+### 10. AIF count byte (0 vs 1) — one quick on-car capture
+The fake-ECU `0x02` fix follows the decomp's `saturating_sub(1)`, so
+`12 05 02 ff` answers with count byte **0** for this car (one slot
+programmed). The decomp leaves the off-by-one ambiguous — confirm with a
+5-second capture of `12 05 02 ff` (expect `12 05 A0 <0 or 1> <xor>`; and
+optionally `12 05 02 01` → `12 04 B0`). If the byte is **1**, drop the
+`saturating_sub(1)` in `SimEcu::aif_count` (`src/sim.rs`).
 
 ## Open branches
 
