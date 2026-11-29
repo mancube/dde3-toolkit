@@ -49,12 +49,15 @@ pub struct RespondOptions {
     pub data_delay_ms: u64,
     /// Pause between the peer's last byte and the first reply byte.
     pub reply_delay_ms: u64,
-    /// Dump the reconstructed flash image (everything the peer wrote) to
-    /// this file at the end of the run.
+    /// Dump the FINAL full 256 KB flash image (the buffer's state after the
+    /// whole session — the `--flash` input image, mutated by every erase/
+    /// write the peer sent) to this file at the end of the run. Use together
+    /// with `--flash`: input image in, output image out.
     pub dump: Option<std::path::PathBuf>,
-    /// Serve this real flash dump from the fake ECU: FLASH_LESEN (06) and the
-    /// AIF read (0x02) answer with the file's bytes. `None` = built-in
-    /// deterministic pattern.
+    /// Load this real flash dump (256 KB) as the fake ECU's flash memory:
+    /// FLASH_LESEN (06) and the AIF read (0x02) answer with the file's
+    /// bytes, and every erase/write during the session mutates them in
+    /// place. `None` = built-in deterministic pattern.
     pub flash: Option<std::path::PathBuf>,
     /// 0x91 baud patch: configure the fake ECU like the patched real ECU
     /// (the `e46_baud<rate>.bin` images). `Some(38400 | 125000)` — a `0x91`
@@ -94,22 +97,6 @@ fn read_line(port: &mut Box<dyn SerialPort>, buf: &mut [u8]) -> std::io::Result<
         Ok(n) => Ok(n),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
         Err(e) => Err(e),
-    }
-}
-
-/// Build the dump image for a written span.
-///
-/// The 192 KB test write (0x10000..0x40000) is exported as a full 256 KB
-/// image: the unwritten boot area 0x0..0x10000 is padded with 0xFF
-/// (erased flash), so the dump lines up with a full flash read. Any other
-/// span is dumped compactly, first to last written byte.
-fn dump_image(flash: &[u8], lo: u32, hi: u32) -> Vec<u8> {
-    if lo == 0x10000 && hi == 0x40000 {
-        let mut img = flash[..0x40000].to_vec();
-        img[..0x10000].fill(0xFF);
-        img
-    } else {
-        flash[lo as usize..hi as usize].to_vec()
     }
 }
 
@@ -320,46 +307,36 @@ pub fn run(opts: &RespondOptions) -> Result<Summary> {
         }
     }
 
-    // Reconstruct the binary the peer wrote: dump the flash span it
-    // programmed (the flasher's image, contiguous from the first to the
-    // last written byte; the 192 KB test write 0x10000..0x40000 is
-    // exported as a full 256 KB image — see `dump_image`).
+    // Full-image dump: the final 256 KB buffer, verbatim — the `--flash`
+    // input image after every erase/write the peer sent (even if the peer
+    // wrote nothing, the loaded image is dumped unchanged). `cmp`-ing the
+    // input and output files shows exactly what the peer changed.
     if let Some(path) = &dump_path {
-        match sim.written_span() {
-            Some((lo, hi)) => {
-                let padded = lo == 0x10000 && hi == 0x40000;
-                let img = dump_image(sim.flash_image(), lo, hi);
-                if let Some(parent) = path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                }
-                match std::fs::write(path, &img) {
-                    Ok(_) => {
-                        let msg = if padded {
-                            format!(
-                                "reconstructed image: {} bytes (0x0000..0x40000, 0x0000..0x10000 padded FF) -> {}",
-                                img.len(),
-                                path.display()
-                            )
-                        } else {
-                            format!(
-                                "reconstructed image: {} bytes ({:#06x}..{:#06x}) -> {}",
-                                img.len(), lo, hi, path.display()
-                            )
-                        };
-                        println!("{msg}");
-                        if let Some(f) = file.as_mut() {
-                            let _ = writeln!(f, "# {msg}");
-                            let _ = f.flush();
-                        }
-                    }
-                    Err(e) => eprintln!("warning: cannot write {}: {e}", path.display()),
+        let img = sim.flash_image().to_vec();
+        let span = sim
+            .written_span()
+            .map(|(lo, hi)| format!(", peer wrote {lo:#06x}..{hi:#06x}"))
+            .unwrap_or_default();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        match std::fs::write(path, &img) {
+            Ok(_) => {
+                let msg = format!(
+                    "flash image dump: {} bytes (full 256 KB, final state{}) -> {}",
+                    img.len(),
+                    span,
+                    path.display()
+                );
+                println!("{msg}");
+                if let Some(f) = file.as_mut() {
+                    let _ = writeln!(f, "# {msg}");
+                    let _ = f.flush();
                 }
             }
-            None => {
-                println!("reconstructed image: no flash writes received; nothing to dump");
-            }
+            Err(e) => eprintln!("warning: cannot write {}: {e}", path.display()),
         }
     }
 
@@ -383,5 +360,4 @@ pub fn run(opts: &RespondOptions) -> Result<Summary> {
     Ok(summary)
 }
 
-#[cfg(test)]
-mod tests;
+

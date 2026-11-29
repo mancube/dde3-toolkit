@@ -11,19 +11,22 @@ dde3-toolkit respond [--port DEV] [--baud N] [--out FILE]
                      [--patched-baud 38400|125000]
 ```
 
-`--dump` writes the **reconstructed flash image** (everything the peer
-programmed, contiguous first-to-last written byte) to the file at the end
-of the run. The 192 KB test write (0x10000..0x40000) is exported as a full
-256 KB image: the boot area 0x0..0x10000 is padded with 0xFF (erased
-flash), so the dump lines up with a full flash read.
+The fake ECU's flash is a **real 256 KB buffer** that behaves like flash
+memory. `--flash <image.bin>` loads a real 256 KB dump (0x40000 bytes) as
+the **input image**: `FLASH_LESEN` (`12 09 06 …`) returns the file's bytes
+at the requested address, the AIF read (`0x02`, slot 0x7CB2) returns the
+file's record, and every `ERASE`/`WRITE` during the session **mutates the
+buffer in place** (a program-area erase stops at 0x38000 and never wipes
+the calibration area — see
+`docs/winkfp-notes/handoff-winkfp-erase-flash-model.md`). Without
+`--flash` the built-in deterministic pattern is served.
 
-`--flash <image.bin>` loads a real 256 KB flash dump (0x40000 bytes) and
-the fake ECU **serves it verbatim**: `FLASH_LESEN` (`12 09 06 …`) returns
-the file's bytes at the requested address and the AIF read (`0x02`, slot
-0x7CB2) returns the file's record — so an external tool reading the fake
-ECU gets exactly what it would get from a real ECU holding that image
-(e.g. `captures/actual_flash.bin`). Without `--flash` the built-in
-deterministic pattern is served.
+`--dump <image.bin>` writes the **final full 256 KB image** — the
+buffer's state after the whole session, verbatim — to the file at the end
+of the run (even if the peer wrote nothing, the loaded image is dumped
+unchanged). Use the two flags together: start from a known-good dump,
+let a flashing tool program it, and `cmp` input vs output to see exactly
+what the tool changed.
 
 `--patched-baud <38400|125000>` configures the fake ECU like the **patched
 real ECU** (the `e46_baud<rate>.bin` images, see

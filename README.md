@@ -88,8 +88,10 @@ captures. All of that work is written up in [`docs/`](docs) — start with
   raw bytes kept verbatim; nothing is ever transmitted)
 - **Fake-ECU responder** — `respond` runs the full `SimEcu` state machine
   on a serial port (IDENT, STATUS, SEED/KEY, flash, DTC, live data, 0x91
-  baud), can serve a real flash dump (`--flash`) and reconstruct what a
-  peer programmed (`--dump`); plus `--demo` in the GUI (no hardware needed)
+  baud). Its flash is a real 256 KB buffer: `--flash` loads a 256 KB dump
+  as the input image (erase/write mutate it in place) and `--dump` writes
+  the final full 256 KB image at run end; plus `--demo` in the GUI (no
+  hardware needed)
 
 ## Build
 
@@ -182,14 +184,12 @@ replies are matched on the wire and logged as `ECHO`.
 # Fake ECU on the tap port, mirroring the session to a log file
 ./target/release/dde3-toolkit respond --out fake_ecu.log
 
-# Same, but serve a real flash dump: FLASH_LESEN + the AIF read return
-# the file's bytes (256 KB image required)
+# Same, but with a real flash image: --flash loads a 256 KB dump as the
+# fake ECU's flash memory (FLASH_LESEN + the AIF read return its bytes,
+# erase/write mutate it in place) and --dump writes the final full
+# 256 KB image at run end — cmp the two files to see what the peer changed
 ./target/release/dde3-toolkit respond --out fake_ecu.log \
-    --flash captures/actual_flash.bin
-
-# Reconstruct what the peer programmed (192 KB test writes are
-# FF-padded to a full 256 KB image)
-./target/release/dde3-toolkit respond --out fake_ecu.log --dump written.bin
+    --flash captures/actual_flash.bin --dump written.bin
 
 # Behave like the patched real ECU (0x91 baud change): accept the 0x91,
 # switch the port to the patch's rate (125000 -> 124800) and ACK at the

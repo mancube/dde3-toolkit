@@ -345,13 +345,11 @@ fn e2e_full_write_round_trip() {
     );
     stop_ecu(&mut ecu);
     assert_eq!(code, 0, "write failed");
-    // The full-span dump is exported as a 256 KB image with the unwritten
-    // boot area padded 0xFF (respond::dump_image).
-    let mut expected = vec![0xFFu8; WRITE_START];
-    expected.extend_from_slice(&img[WRITE_START..]);
+    // The dump is the final full 256 KB buffer, verbatim: the loaded boot
+    // area (untouched) + the written program/cal span = the source image.
     let got = ecu.tmp.read("dump.bin");
-    assert_eq!(got.len(), SIZE, "full-span dump must be 256 KB");
-    assert_eq!(got, expected, "full write must program the image byte for byte");
+    assert_eq!(got.len(), SIZE, "dump must be the full 256 KB image");
+    assert_eq!(got, img, "full write must program the image byte for byte");
 }
 
 #[test]
@@ -374,8 +372,9 @@ fn e2e_cal_write_round_trip() {
     );
     stop_ecu(&mut ecu);
     assert_eq!(code, 0, "write-cal failed");
-    // A non-full span is dumped compactly, first to last written byte.
+    // The dump is the final full 256 KB buffer, verbatim: boot + program
+    // area untouched, cal area = the written image.
     let got = ecu.tmp.read("dump.bin");
-    assert_eq!(got.len(), CAL_LEN, "cal-span dump must be compact 32 KB");
-    assert_eq!(got, &img[CAL_START..], "cal write must program the cal area byte for byte");
+    assert_eq!(got.len(), SIZE, "dump must be the full 256 KB image");
+    assert_eq!(got, img, "cal write must program the cal area byte for byte");
 }

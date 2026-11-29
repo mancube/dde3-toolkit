@@ -81,12 +81,14 @@ fn print_usage() {
     eprintln!("                             it accepts the 0x91 baud change and switches the link —");
     eprintln!("                             125000 runs at the S0BG divisor 124800 — so `baud` and");
     eprintln!("                             fast-baud reads/writes can be tested end-to-end)");
-    eprintln!("                             (default port /dev/ttyUSB0; --dump writes the");
-    eprintln!("                             reconstructed flash image the peer programmed —");
-    eprintln!("                             the 192 KB 0x10000..0x40000 test write is padded");
-    eprintln!("                             FF to a full 256 KB image; --flash serves a real");
-    eprintln!("                             256 KB dump from the fake ECU: FLASH_LESEN + AIF");
-    eprintln!("                             read return the file's bytes)");
+    eprintln!("                             (default port /dev/ttyUSB0; the fake ECU's flash");
+    eprintln!("                             is a real 256 KB buffer: --flash loads a 256 KB");
+    eprintln!("                             dump as the input image (FLASH_LESEN + AIF read");
+    eprintln!("                             return its bytes, erase/write mutate it in place),");
+    eprintln!("                             --dump writes the final full 256 KB image at run");
+    eprintln!("                             end — use them together: start from a known-good");
+    eprintln!("                             dump, let a tool program it, cmp the two files");
+    eprintln!("                             to see exactly what the tool changed)");
     eprintln!("  checksum <image.bin>       Verify and optionally correct flash checksums");
     eprintln!("  patches [list|show|apply|revert|verify|correct] [name]");
     eprintln!("                             Firmware patch manifests from ./patches (baud 0x91,");
@@ -170,10 +172,11 @@ fn run() -> Result<()> {
     let mut target_rate: u32 = 38_400;
     let mut image_opt: Option<String> = None;
     let mut out_opt: Option<String> = None;
-    // `respond --dump <file>`: at run end, write the reconstructed flash
-    // image (everything the peer programmed) to this file.
+    // `respond --dump <file>`: at run end, write the final full 256 KB
+    // flash image (the buffer's state after the session) to this file.
     let mut dump_opt: Option<String> = None;
-    // `respond --flash <file>`: serve this real flash dump from the fake ECU.
+    // `respond --flash <file>`: load this real 256 KB dump as the fake
+    // ECU's flash memory (input image; --dump is the output image).
     let mut respond_flash: Option<String> = None;
     // `respond --patched-baud <rate>`: configure the fake ECU like the
     // patched real ECU (0x91 accepted, the link switches — 38400|125000).
