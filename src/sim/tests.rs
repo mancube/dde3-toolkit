@@ -341,13 +341,66 @@ fn flash_image_wrong_size_rejected() {
 fn erase_and_faults() {
     let mut s = SimEcu::new();
     unlock(&mut s);
+    // Erase is region-scoped: IROM/boot addresses (below the 0x10000
+    // writable start) NACK with 0xB0 — you cannot erase IROM.
     let r = s.handle(&[0x12, 0x09, 0x07, 0x06, 0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(r[2], 0xB0, "erase @0 (IROM) -> NACK 0xB0");
+    // A program-area erase ACKs and clears the program area.
+    let r = s.handle(&[0x12, 0x09, 0x07, 0x06, 0x01, 0x00, 0x00, 0x00]);
     assert_eq!(r[2], 0xA0);
-    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x01, 0x00, 0x00, 0x01]);
     assert_eq!(r[3], 0xFF);
     // fault clear is a plain OK
     let r = s.handle(&[0x12, 0x09, 0x07, 0x0E, 0x42, 0x41, 0x50, 0x00]);
     assert_eq!(r[2], 0xA0);
+}
+
+#[test]
+fn erase_scoped_to_region() {
+    let mut s = SimEcu::new();
+    unlock(&mut s);
+    // Seed known bytes in both writable regions.
+    let mut w = vec![0x12, 0x0B, 0x07, 0x02, 0x01, 0x00, 0x00, 0x02];
+    w.extend([0xAA, 0xBB]);
+    w.push(crate::protocol::xor_cs(&w[1..]));
+    assert_eq!(s.handle(&w)[2], 0xA0);
+    let mut w = vec![0x12, 0x0B, 0x07, 0x02, 0x03, 0x80, 0x00, 0x02];
+    w.extend([0xCC, 0xDD]);
+    w.push(crate::protocol::xor_cs(&w[1..]));
+    assert_eq!(s.handle(&w)[2], 0xA0);
+    // ERASE @0x38000 clears [0x38000, 0x40000) …
+    assert_eq!(
+        s.handle(&[0x12, 0x09, 0x07, 0x06, 0x03, 0x80, 0x00, 0x00])[2],
+        0xA0,
+        "erase @0x38000"
+    );
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x03, 0x80, 0x00, 0x04]);
+    assert_eq!(&r[3..7], &[0xFF; 4], "cal area erased");
+    // … and leaves the program area untouched.
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x01, 0x00, 0x00, 0x02]);
+    assert_eq!(&r[3..5], &[0xAA, 0xBB], "program area survives cal erase");
+    // A mid-region program erase (from addr to end of region) stops at
+    // CAL_START: [0x20000, 0x38000) clears, [0x10000, 0x20000) and the
+    // calibration area survive.
+    let img_before = s.flash_image().to_vec();
+    assert_eq!(
+        s.handle(&[0x12, 0x09, 0x07, 0x06, 0x02, 0x00, 0x00, 0x00])[2],
+        0xA0,
+        "erase @0x20000"
+    );
+    let img = s.flash_image();
+    assert_eq!(&img[0x10000..0x20000], &img_before[0x10000..0x20000],
+        "program area below the erase address survives");
+    assert!(img[0x20000..0x38000].iter().all(|&b| b == 0xFF),
+        "[0x20000, 0x38000) erased");
+    assert_eq!(&img[0x38000..], &img_before[0x38000..],
+        "calibration area survives a program-area erase");
+    // Out-of-range: above the image NACKs as well.
+    assert_eq!(
+        s.handle(&[0x12, 0x09, 0x07, 0x06, 0x04, 0x00, 0x00, 0x00])[2],
+        0xB0,
+        "erase @0x40000 -> NACK 0xB0"
+    );
 }
 
 #[test]
@@ -658,5 +711,71 @@ fn flash_write_family_ack_real_car_parity() {
         crate::protocol::build_frame(&r),
         [0x12, 0x0A, 0xA0, 0x0E, 0x42, 0x41, 0x50, 0x00, 0x01, 0xE4],
         "DATENBEREICH ack (inferred)"
+    );
+}
+
+/// WinKFP program flow against a real flash image: the program-area erase
+/// must NOT wipe the calibration area (the "error 211" root cause — see
+/// docs/winkfp-notes/handoff-winkfp-erase-flash-model.md §2/§4). Requires
+/// a real 256 KB dump at captures/actual_flash.bin (private — skip, like
+/// the E2E suite, when absent).
+#[test]
+fn winkfp_program_flow_erase_scoped() {
+    let img = match std::fs::read("captures/actual_flash.bin") {
+        Ok(d) if d.len() == IMAGE_SIZE => d,
+        _ => {
+            eprintln!("SKIP: no 256 KB flash dump at captures/actual_flash.bin");
+            return;
+        }
+    };
+    let mut s = SimEcu::with_flash_image(img.clone()).unwrap();
+    let seed_key = |s: &mut SimEcu, z: u8| {
+        let r = s.handle(&[0x12, 0x08, 0x90, 0x42, 0x4D, 0x57, z]);
+        let key = crate::protocol::key_from_seed_reply(&r, z);
+        s.handle(&[0x12, 0x08, 0x90, key[0], key[1], key[2], key[3]])
+    };
+
+    // Bootstrap exactly like WinKFP does (see the failing run's log).
+    s.handle(&[0x12, 0x04, 0x00]); // IDENT
+    seed_key(&mut s, 0x2C);
+    s.handle(&[0x12, 0x04, 0x0D]); // UPROG_EIN
+    s.handle(&[0x12, 0x09, 0x07, 0x0F, 0x03, 0xFC, 0xB2, 0x00]); // ENDE @0x3FCB2
+    seed_key(&mut s, 0x2C);
+    s.handle(&[0x12, 0x04, 0x0D]); // UPROG_EIN
+    // ... (identifier/AIF reads — all served correctly from the image) ...
+    seed_key(&mut s, 0x01);
+    s.handle(&[0x12, 0x09, 0x07, 0x0F, 0x01, 0x00, 0x00, 0x00]); // ENDE @0x10000
+    let _ = s.handle(&[0x12, 0x09, 0x07, 0x06, 0x01, 0x00, 0x00, 0x00]); // ERASE @0x10000
+
+    // Program area erased → FF (correct, both before and after the fix).
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x01, 0x00, 0x00, 0x04]);
+    assert_eq!(&r[3..7], &[0xFF; 4], "program area erased");
+
+    // A write then reads back (already correct).
+    let mut w = vec![0x12, 0xE9, 0x07, 0x02, 0x01, 0x00, 0x00, 0xE0];
+    w.extend(std::iter::repeat(0xAAu8).take(224));
+    w.push(crate::protocol::xor_cs(&w[1..]));
+    let _ = s.handle(&w);
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x01, 0x00, 0x00, 0x04]);
+    assert_eq!(&r[3..7], &[0xAA; 4], "write reads back");
+
+    // THE BUG: calibration area (AIF slot) must SURVIVE a program-area
+    // erase. Before the fix it read FF FF FF FF (wiped); after the fix it
+    // is the real record from the loaded image (20 2C A3 9E … on the
+    // in-car dump).
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x03, 0xFC, 0xB2, 0x04]);
+    assert_eq!(
+        &r[3..7],
+        &img[AIF_SLOT..AIF_SLOT + 4],
+        "AIF slot must survive a program-area erase"
+    );
+    assert_ne!(&r[3..7], &[0xFF; 4], "calibration area must NOT be all-FF");
+    // The identifier (16 B ASCII @0x3FF48) must survive too — WinKFP
+    // re-reads it after the erase and an all-FF read-back was the 211.
+    let r = s.handle(&[0x12, 0x09, 0x06, 0x00, 0x03, 0xFF, 0x48, 0x10]);
+    assert_eq!(
+        &r[3..19],
+        &img[0x3FF48..0x3FF48 + 16],
+        "identifier must survive a program-area erase"
     );
 }

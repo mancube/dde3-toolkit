@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
-use crate::protocol::{ECU_ADDR, IMAGE_SIZE};
+use crate::checksum::CAL_START;
+use crate::protocol::{ECU_ADDR, FLASH_WRITE_START, IMAGE_SIZE};
 
 const SB_OK: u8 = 0xA0;
 /// NACK stub status of the flash services (0x06/0x07) outside the unlocked
@@ -626,15 +627,30 @@ impl SimEcu {
 
     fn flash_erase(&mut self, p: &[u8], len_echo: u8) -> Vec<u8> {
         // `12 09 07 06 <A_hi A_mid A_lo> 00` — no count in the frame; the
-        // toolkit erases the whole writable area from `addr` to the end.
+        // ECU erases from `addr` to the end of the REGION that contains
+        // `addr` — never across a region boundary. Program area
+        // [0x10000, 0x38000) stops at CAL_START (0x38000); calibration
+        // [0x38000, 0x40000) runs to the end of the image. The real ECU
+        // keeps its identity data (AIF @0x3FCB2, region table @0x3FC9A,
+        // identifier @0x3FF48) in the calibration area — a program-area
+        // erase must not wipe it (WinKFP re-reads it after the erase;
+        // all-FF read-back was the "error 211" trigger).
         if !self.flash_session_open() {
             return Self::status(p, 4, SB_NACK_FLASH);
         }
         if let Some(addr) = Self::addr_be(p) {
-            if addr >= IMAGE_SIZE as u32 {
+            // IROM [0, 0x8000) is never exposed and [0x8000, 0x10000) is
+            // outside the writable span — both NACK, like any other
+            // out-of-range address.
+            if addr < FLASH_WRITE_START as u32 || addr >= IMAGE_SIZE as u32 {
                 return Self::status(p, len_echo, 0xB0);
             }
-            self.flash[addr as usize..IMAGE_SIZE].fill(0xFF);
+            let end = if addr < CAL_START as u32 {
+                CAL_START
+            } else {
+                IMAGE_SIZE
+            };
+            self.flash[addr as usize..end].fill(0xFF);
             Self::flash_ack(p)
         } else {
             Self::nack(p)
