@@ -165,6 +165,24 @@ fake-ECU parity. The 11-23 capture is the only real-ECU source for `07`-family
 replies — if the tool needs a reply shape that isn't in it, ask the user for a
 real-car capture before guessing.
 
+### 12. WinKFP error 211 — region-scoped erase + flash-memory model (DONE, pending WinKFP re-run)
+`ERASE @0x10000` used to fill `[addr, 0x40000)`, wiping the **calibration
+area** (AIF @0x3FCB2, region table @0x3FC9A, identifier @0x3FF48) — WinKFP
+re-reads those after the erase and the all-FF read-back was the **211
+"Datatransmission to ECU disturbed"** trigger. **Fixed:** `SimEcu::flash_erase`
+is now region-scoped (program erase stops at `CAL_START` 0x38000; cal erase
+runs to 0x40000; IROM/boot addresses NACK 0xB0). `respond` now treats the
+256 KB buffer as real flash memory: `--flash` loads the input image, every
+erase/write mutates it in place, and `--dump` writes the **final full
+256 KB image** at run end (use both flags together; `cmp` in vs out). Spec:
+[`docs/winkfp-notes/handoff-winkfp-erase-flash-model.md`](docs/winkfp-notes/handoff-winkfp-erase-flash-model.md)
+— repro test `sim::tests::winkfp_program_flow_erase_scoped` (skips without
+`captures/actual_flash.bin`). **Next:** re-run the real `winkfpt.exe`
+program flow against `respond --flash … --dump …` (log to
+`captures/winkfp tests/`); expected to get past the erase into
+AIF_SCHREIBEN/CODIERDATEN/checksum/DIAGNOSE_ENDE. If it still fails, the
+next frames it sends reveal the next gap.
+
 ## Open branches
 
 None — `feature/full-write-224-blocks` (item 3 + the E2E fake-ECU test suite,
